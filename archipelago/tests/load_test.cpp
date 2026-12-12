@@ -158,8 +158,22 @@ void game_give(int32_t id, int32_t) {
     game_banner();
 }
 
+// The ship's list (gGalaxyList), 0x830 below the planet flags on both discs.
+std::uint32_t galaxy_list() { return D->planets - 0x830u; }
+int galaxy_at(int i) { int v; std::memcpy(&v, at(galaxy_list() + 4u * i), 4); return v; }
+void galaxy_set(int i, int v) { std::memcpy(at(galaxy_list() + 4u * i), &v, 4); }
+std::vector<int> galaxy() {
+    std::vector<int> v;
+    for (int i = 0; i < 20 && galaxy_at(i) != 0; ++i) v.push_back(galaxy_at(i));
+    return v;
+}
+// UnlockPlanet as the game has it: appended at the count of planets already unlocked.
 void game_unlock(int32_t planet) {
+    if (*at(D->planets + planet)) return;
+    int n = 0;
+    for (int i = 0; i < 20; ++i) n += *at(D->planets + i) != 0;
     *at(D->planets + planet) = 1;
+    galaxy_set(n, planet);
     game_banner();
 }
 
@@ -286,11 +300,18 @@ void game_helga(uint32_t) {
     CHECK((save ? save(7,-1) : game_request_autosave(7,-1)) == 99);
     CHECK(*at(D->owned + ITEM_SWINGSHOT) == 1); // NPC's view resumes afterward
 }
+// Unlocks the game makes during the NPC's update, before the NPC's own: through the hook (as an
+// infobot showing another planet does), or straight into the game's routine.
+int g_npc_other_unlock = -1;
+int g_npc_game_unlock = -1;
 void game_npc(uint32_t moby) {
     int16_t cls; std::memcpy(&cls,at(moby+0xA6),2);
     for (const auto& npc : k_ap_npcs) {
         if (npc.oclass==cls && npc.level==g_level && !*at(D->planets+npc.planet)) {
             ++g_npc_purchases;
+            if (g_npc_other_unlock >= 0)
+                ((void(*)(int))replacement(OPENRAC_RAC1_HOOK_Planet_Unlock))(g_npc_other_unlock);
+            if (g_npc_game_unlock >= 0) game_unlock(g_npc_game_unlock);
             ((void(*)(int))replacement(OPENRAC_RAC1_HOOK_Planet_Unlock))(npc.planet);
             ((void(*)(uint32_t))replacement("rac1.save.serialize"))(0);
             break;
@@ -1036,6 +1057,53 @@ int main(int argc, char** argv) {
         const int checks=get(D->save_tag);
         ((void(*)(int))replacement(ITEM_RANDOMIZER_HOOK_Save_NewGamePlus))(0);
         CHECK(get(D->save_tag)==checks); // challenge restart preserves NPC and gold-case checks
+
+        // Batalia's commando with Orxon unlocked already: the swap shows Orxon as not unlocked
+        // while it updates. A planet the game unlocks then must be appended after the others,
+        // not over the last one, and Orxon must stay listed once.
+        std::memset(at(D->planets), 0, LEVEL_COUNT);
+        for (int i = 0; i < 20; ++i) galaxy_set(i, 0);
+        const std::vector<int> before_commando = {LEVEL_NOVALIS, LEVEL_ORXON, LEVEL_KERWAN,
+            LEVEL_BLARG, LEVEL_BATALIA, LEVEL_ARIDIA, LEVEL_RILGAR};
+        for (int planet : before_commando) game_unlock(planet);
+        CHECK(galaxy() == before_commando);
+        set_level(LEVEL_BATALIA);
+        cls=1130; std::memcpy(at(npc_moby+0xA6),&cls,2);
+        g_npc_other_unlock = LEVEL_UMBRIS;
+        ((void(*)(uint32_t))replacement("Moby_Commando_Update"))(npc_moby);
+        g_npc_other_unlock = -1;
+        std::vector<int> after_commando = before_commando;
+        after_commando.push_back(LEVEL_UMBRIS);
+        CHECK(galaxy() == after_commando);
+        CHECK(*at(D->planets + LEVEL_ORXON) == 1);
+        CHECK(frames_until([] { return g_checked.count(ap_npc_id(6)) != 0; }));
+
+        // The player's log: the game's own UnlockPlanet(10) reached while Orxon reads as not
+        // unlocked, which lists Orxon a second time over Rilgar. Fixed when the update returns.
+        put(D->save_tag, get(D->save_tag) & ~(1 << (10 + 6))); // the commando not had again
+        std::memset(at(D->planets), 0, LEVEL_COUNT);
+        for (int i = 0; i < 20; ++i) galaxy_set(i, 0);
+        for (int planet : before_commando) game_unlock(planet);
+        g_npc_game_unlock = LEVEL_ORXON;
+        ((void(*)(uint32_t))replacement("Moby_Commando_Update"))(npc_moby);
+        g_npc_game_unlock = -1;
+        CHECK(galaxy() == before_commando);
+
+        // A list an older version broke (Orxon twice, Rilgar gone): repaired on the next frame,
+        // each unlocked planet once and in its order.
+        const std::vector<int> broken = {LEVEL_NOVALIS, LEVEL_ORXON, LEVEL_KERWAN, LEVEL_BLARG,
+            LEVEL_BATALIA, LEVEL_ARIDIA, LEVEL_ORXON, LEVEL_UMBRIS};
+        *at(D->planets + LEVEL_UMBRIS) = 1;
+        *at(D->planets + LEVEL_GASPAR) = 0;
+        for (int i = 0; i < 20; ++i) galaxy_set(i, i < (int)broken.size() ? broken[i] : 0);
+        CHECK(frames_until([] {
+            return galaxy() == std::vector<int>{LEVEL_NOVALIS, LEVEL_ORXON, LEVEL_KERWAN,
+                LEVEL_BLARG, LEVEL_BATALIA, LEVEL_ARIDIA, LEVEL_UMBRIS, LEVEL_RILGAR};
+        }));
+        { std::printf("DBG list:"); for (int v : galaxy()) std::printf(" %d", v); std::printf("\nDBG flags:"); for (int i=0;i<LEVEL_COUNT;++i) std::printf(" %d", *at(D->planets+i)); std::printf("\n"); }
+        // The game appends the next planet where its count puts it, after all of them.
+        game_unlock(LEVEL_GASPAR);
+        CHECK(galaxy().size() == 9 && galaxy().back() == LEVEL_GASPAR);
     } else {
         // Older APWorlds still give the direct NPC coordinates normally.
         const uint32_t npc_moby=0x1800000;

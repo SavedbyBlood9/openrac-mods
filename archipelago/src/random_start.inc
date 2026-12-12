@@ -21,7 +21,7 @@ static void random_start_tick(int phase, uint32_t load) {
     if (target <= LEVEL_VELDIN || target >= LEVEL_VELDIN2
         || current_level() != LEVEL_VELDIN || load == s_random_start_load
         || (phase != OPENRAC_PLAY_PLAYING && phase != OPENRAC_PLAY_SCENE)) return;
-    s_planet_unlock(target);
+    game_unlock_planet(target);
     if (s_api->play_travel && s_api->play_travel(s_mod, target) == OPENRAC_HOOK_OK) {
         s_random_start_load = load;
         log_line(OPENRAC_LOG_INFO, "Random starting planet: skipping Veldin tutorial");

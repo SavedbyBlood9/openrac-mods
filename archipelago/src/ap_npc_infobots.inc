@@ -24,6 +24,7 @@ static void run_npc_infobot(int index, uint32_t moby) {
     s_npc_running=previous;
     swap_pop();
     if (saved_checks()!=before) banner_put_back(&banner);
+    galaxy_list_check(npc->hook);
 }
 static void npc_update_0(uint32_t moby) { run_npc_infobot(0,moby); }
 static void npc_update_1(uint32_t moby) { run_npc_infobot(1,moby); }

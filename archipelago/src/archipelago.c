@@ -397,6 +397,81 @@ static int32_t request_autosave(int32_t slot, int32_t flags) {
     return result;
 }
 
+/* ---- the ship's planet list ---- */
+
+/* gGalaxyList (PAL D_0013D618, NTSC-U D_0013D510): i32[20], the planets the ship's menu lists in
+ * the order they were unlocked, ended by a 0. It sits 0x830 bytes below the planet flags on both
+ * discs. UnlockPlanet (FUN_L00_002607d0) appends a planet at the index given by the number of
+ * planet flags set, and only when the planet's own flag is clear. */
+#define GALAXY_LIST_BELOW_PLANETS 0x830u
+#define GALAXY_LIST_SIZE 20
+
+/* Calls the game's UnlockPlanet with the real planet flags in place. A swap can make an unlocked
+ * planet's flag read 0 while an NPC or an infobot updates (Batalia's commando shows Orxon as not
+ * unlocked). UnlockPlanet would then count one planet too few and write over the last entry of
+ * the list, and it would list that planet again if it were the one being unlocked. Inside a save
+ * the swaps are already suspended, and the save resumes them itself. */
+static void game_unlock_planet(int planet) {
+    const int shown = s_swap_count > 0 && s_save_depth == 0;
+    if (shown) swaps_suspend();
+    s_planet_unlock(planet);
+    if (shown) swaps_resume();
+}
+
+/* Makes the ship's list agree with the real planet flags, the way UnlockPlanet keeps it: each
+ * unlocked planet listed once, in its order, and nothing else. This repairs a list an older
+ * version broke (a planet listed twice, another one gone from the ship's menu). Only call it
+ * with no swap in place, so that the flags are the real ones. Returns whether it changed the
+ * list. */
+static int galaxy_list_repair(void) {
+    if (s_swap_count > 0 || s_save_depth > 0) return 0;
+    uint8_t* list = byte_at(s_disc->planets - GALAXY_LIST_BELOW_PLANETS);
+    int32_t fixed[GALAXY_LIST_SIZE];
+    uint8_t listed[LEVEL_COUNT] = {0};
+    int length = 0, n = 0;
+
+    // The entries in their order: one of each unlocked planet. Values that are not planets the
+    // mod knows are kept as they are.
+    for (; length < GALAXY_LIST_SIZE; ++length) {
+        const int32_t planet = get32(list + 4u * (uint32_t)length);
+        if (planet == 0) break;
+        if (planet > 0 && planet < LEVEL_COUNT) {
+            if (!*planet_flag(planet) || listed[planet]) continue;
+            listed[planet] = 1;
+        }
+        fixed[n++] = planet;
+    }
+
+    // An unlocked planet that is missing (Veldin's first visit is never listed).
+    for (int planet = 1; planet < LEVEL_COUNT && n < GALAXY_LIST_SIZE; ++planet) {
+        if (*planet_flag(planet) && !listed[planet]) {
+            listed[planet] = 1;
+            fixed[n++] = planet;
+        }
+    }
+
+    // The repaired entries, then 0 over what is left of the old ones and as the end.
+    int changed = 0;
+    for (int i = 0; i < GALAXY_LIST_SIZE && i <= (n > length ? n : length); ++i) {
+        const int32_t want = i < n ? fixed[i] : 0;
+        if (get32(list + 4u * (uint32_t)i) != want) {
+            set32(list + 4u * (uint32_t)i, want);
+            changed = 1;
+        }
+    }
+    return changed;
+}
+
+/* After a routine that ran with a planet's flag swapped: the list repaired at once, so that the
+ * ship's menu never shows it broken, and said, so that a log names the routine. */
+static void galaxy_list_check(const char* routine) {
+    if (galaxy_list_repair()) {
+        char line[160];
+        snprintf(line, sizeof line, "Ship's planet list repaired after %s", routine);
+        log_line(OPENRAC_LOG_WARN, line);
+    }
+}
+
 /* ---- giving what the server sent ---- */
 
 /* The banner as it is, to put back after a routine of the game's that shows one: GiveItem's and
@@ -525,7 +600,7 @@ static void give_received(void) {
         if (s_received_planet[planet] && !*planet_flag(planet)) {
             kept_banner banner;
             banner_keep(&banner);
-            s_planet_unlock(planet);
+            game_unlock_planet(planet);
             banner_put_back(&banner);
         }
     }
@@ -601,7 +676,7 @@ static void planet_unlock(int32_t planet) {
         ap_client_check(ap_npc_id(s_npc_running));
         return;
     }
-    s_planet_unlock(planet);
+    game_unlock_planet(planet);
 }
 
 /* Hook for an infobot's update: its planet's flag shows its location's had state; its banner the
@@ -649,6 +724,7 @@ static void infobot_update(openrac_gaddr moby) {
 
     s_infobot = -1;
     swap_pop();
+    galaxy_list_check("Moby_Infobot_Update");
 }
 
 /* An update that tests owned[item] for "already given": run with that byte showing the
@@ -1548,6 +1624,8 @@ static void each_tick(void* user) {
     if (phase == OPENRAC_PLAY_PLAYING) {
         give_received();
     }
+
+    galaxy_list_check("a frame");
 
     guard_unowned_bomb_glove();
     // Coordinates just received: their planet's new weapon is for sale here already.

@@ -13,7 +13,7 @@ static uint8_t* byte_at(uint32_t a) { return memory+a; }
 static uint32_t get32(const void* p) { uint32_t v; memcpy(&v,p,4); return v; }
 static int current_level(void) { return level; }
 static int random_start_level(void) { return target; }
-static void s_planet_unlock(int p) { unlocked=p; }
+static void game_unlock_planet(int p) { unlocked=p; }
 static void log_line(int l,const char* s) { (void)l;(void)s; }
 static int travel(openrac_mod* mod,int p) { assert(mod==s_mod && p==target); ++travels; return result; }
 #include "random_start.inc"
